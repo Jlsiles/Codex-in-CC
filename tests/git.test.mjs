@@ -3,7 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { collectReviewContext, resolveReviewTarget } from "../plugins/codex/scripts/lib/git.mjs";
+import { collectReviewContext, formatUntrackedFile, resolveReviewTarget } from "../plugins/codex/scripts/lib/git.mjs";
 import { initGitRepo, makeTempDir, run } from "./helpers.mjs";
 
 test("resolveReviewTarget prefers working tree when repo is dirty", () => {
@@ -67,4 +67,14 @@ test("resolveReviewTarget requires an explicit base when no default branch can b
     () => resolveReviewTarget(cwd, {}),
     /Unable to detect the repository default branch\. Pass --base <ref> or use --scope working-tree\./
   );
+});
+
+test("formatUntrackedFile skips directories instead of throwing EISDIR", () => {
+  const cwd = makeTempDir();
+  fs.mkdirSync(path.join(cwd, "some-dir"));
+
+  const result = formatUntrackedFile(cwd, "some-dir");
+
+  assert.match(result, /skipped: directory/);
+  assert.match(result, /some-dir/);
 });
