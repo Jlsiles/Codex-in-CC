@@ -20,7 +20,64 @@ export const SESSION_ID_ENV = "CODEX_COMPANION_SESSION_ID";
 const PLUGIN_DATA_ENV = "CLAUDE_PLUGIN_DATA";
 
 function readHookInput() {
-  const raw = fs.readFileSync(0, "utf8").trim();
+  const MAX_RETRIES = 200;
+  const RETRY_DELAY_MS = 10;
+  const CHUNK_SIZE = 4096;
+  const canAtomicsSleep =
+    typeof SharedArrayBuffer === "function" &&
+    typeof Atomics !== "undefined" &&
+    typeof Atomics.wait === "function";
+  const sleepBuffer = canAtomicsSleep ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+  function sleepSync(ms) {
+    if (sleepBuffer) {
+      Atomics.wait(sleepBuffer, 0, 0, ms);
+    } else {
+      const start = Date.now();
+      while (Date.now() - start < ms) { /* busy-wait fallback */ }
+    }
+  }
+
+  // Use low-level readSync to accumulate chunks across EAGAIN retries.
+  // readFileSync can consume a prefix of stdin before throwing EAGAIN,
+  // so retrying it would lose bytes already read.
+  const chunks = [];
+  const buf = Buffer.alloc(CHUNK_SIZE);
+  let consecutiveEagain = 0;
+
+  // Loop until EOF (bytesRead === 0). Only EAGAIN retries are bounded;
+  // successful reads continue indefinitely so large payloads aren't truncated.
+  while (true) {
+    let bytesRead;
+    try {
+      bytesRead = fs.readSync(0, buf, 0, CHUNK_SIZE);
+    } catch (err) {
+      if (err?.code === "EAGAIN") {
+        consecutiveEagain++;
+        // Only give up if no data has arrived yet. Once chunks contain
+        // partial data, keep retrying to avoid feeding truncated JSON
+        // to JSON.parse.
+        if (consecutiveEagain >= MAX_RETRIES && chunks.length === 0) {
+          break;
+        }
+        sleepSync(RETRY_DELAY_MS);
+        continue;
+      }
+      throw err;
+    }
+
+    consecutiveEagain = 0;
+
+    if (bytesRead === 0) {
+      break;
+    }
+
+    // Copy the chunk — buf is reused across iterations, so subarray
+    // would be a view into the same memory that gets overwritten.
+    chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+  }
+
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) {
     return {};
   }
